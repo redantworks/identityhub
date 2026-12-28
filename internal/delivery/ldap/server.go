@@ -80,6 +80,10 @@ type Server struct {
 	stopped bool
 	ready   chan struct{}
 	allow   []*net.IPNet
+	// conns tracks live connections so Stop closes them; wg waits
+	// for connection loops and handlers so none is cut mid-flight.
+	conns map[net.Conn]struct{}
+	wg    sync.WaitGroup
 
 	stopOnce sync.Once
 	// tree and binds cache whole-directory snapshots and verified
@@ -167,6 +171,7 @@ func New(cfg Config, d Deps) (*Server, error) {
 		ready:   make(chan struct{}),
 		version: d.Version,
 		allow:   cfg.AllowedCIDRs,
+		conns:   map[net.Conn]struct{}{},
 	}
 	s.tree = newTreeCache(d.Version, cfg.CacheTTL, log)
 	bindTTL := cfg.BindCacheTTL
@@ -224,9 +229,17 @@ func (s *Server) Serve() error {
 		ln = tls.NewListener(ln, s.tlsConfig)
 	}
 	s.mu.Lock()
+	if s.stopped {
+		// Stop slipped in between the check above and the listen:
+		// never publish a listener nobody will close.
+		s.mu.Unlock()
+		_ = ln.Close()
+		return errors.New("ldap: server stopped")
+	}
 	s.ln = &trackingListener{Listener: ln}
 	close(s.ready)
 	s.mu.Unlock()
+	var backoff time.Duration
 	for {
 		c, err := s.ln.Accept()
 		if err != nil {
@@ -236,16 +249,50 @@ func (s *Server) Serve() error {
 			if stopped {
 				return nil
 			}
-			s.log.Warn("ldap accept failed", "error", err)
+			// A persistent accept failure (e.g. FD exhaustion)
+			// must not spin the loop: back off exponentially.
+			if backoff == 0 {
+				backoff = 5 * time.Millisecond
+			} else if backoff < time.Second {
+				backoff *= 2
+			}
+			s.log.Warn("ldap accept failed, backing off", "error", err, "backoff", backoff)
+			time.Sleep(backoff)
 			continue
 		}
+		backoff = 0
 		if !allowed(s.allow, c) {
 			s.log.Warn("ldap connection rejected by whitelist", "ip", peerAddr(c))
 			_ = c.Close()
 			continue
 		}
-		go s.serveConn(c)
+		s.mu.Lock()
+		if s.stopped {
+			// Stop snapshotted before this accept: never publish
+			// a connection nobody will close or wait for.
+			s.mu.Unlock()
+			_ = c.Close()
+			continue
+		}
+		s.conns[c] = struct{}{}
+		// Add under the same lock as Stop's snapshot, so every
+		// registered connection is either seen (and closed) by
+		// Stop or refused above — Wait can never miss one.
+		s.wg.Add(1)
+		s.mu.Unlock()
+		go func() {
+			defer s.wg.Done()
+			defer s.unregister(c)
+			s.serveConn(c)
+		}()
 	}
+}
+
+// unregister forgets a connection that reached its own close.
+func (s *Server) unregister(c net.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.conns, c)
 }
 
 // Ready closes once the listener accepts connections; Addr is valid
@@ -263,16 +310,26 @@ func (s *Server) Addr() net.Addr {
 	return s.ln.Addr()
 }
 
-// Stop shuts the listener down; in-flight connections run to their own
-// close. It is idempotent and safe to call before Serve.
+// Stop shuts the listener down, closes every live connection, and
+// waits for connection loops and handlers to finish, so nothing is
+// cut mid-flight when the process exits. It is idempotent and safe
+// to call before Serve.
 func (s *Server) Stop() {
 	s.stopOnce.Do(func() {
 		s.mu.Lock()
-		defer s.mu.Unlock()
 		s.stopped = true
 		if s.ln != nil {
 			_ = s.ln.Close()
 		}
+		conns := make([]net.Conn, 0, len(s.conns))
+		for c := range s.conns {
+			conns = append(conns, c)
+		}
+		s.mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		s.wg.Wait()
 	})
 }
 
@@ -312,22 +369,4 @@ func hostOf(c net.Conn) string {
 		return addr
 	}
 	return host
-}
-
-// allowConn builds the accept-time whitelist check: connections
-// outside the whitelist are closed before any LDAP bytes are parsed.
-// It shares the allowed predicate with the accept loop.
-func allowConn(nets []*net.IPNet, log *slog.Logger) func(net.Conn) error {
-	return func(c net.Conn) error {
-		if c == nil || c.RemoteAddr() == nil {
-			return errors.New("ldap: nil connection")
-		}
-		if allowed(nets, c) {
-			return nil
-		}
-		host := hostOf(c)
-		log.Warn("ldap connection rejected by whitelist", "ip", host)
-		_ = c.Close()
-		return nil
-	}
 }

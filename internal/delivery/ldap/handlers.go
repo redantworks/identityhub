@@ -2,7 +2,6 @@ package ldap
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"net"
 	"strconv"
@@ -187,31 +186,25 @@ func isRootDSEProbe(base string, scope int) bool {
 // handleStartTLS upgrades the connection to TLS in starttls mode. It
 // runs synchronously in the read loop so no request interleaves with
 // the handshake. The bind state resets across the upgrade: the client
-// re-binds over the encrypted channel. The second return reports
-// whether the upgrade succeeded; on failure the caller drops the
-// connection.
-func (s *Server) handleStartTLS(w *connWriter, msgID int64, tc *trackedConn, peer string) (*trackedConn, bool) {
+// re-binds over the encrypted channel. A refusal for the current mode
+// answers (nil, nil) so the client stays connected; only a broken
+// transport returns an error, dropping the connection.
+func (s *Server) handleStartTLS(w *connWriter, msgID int64, peer string) (*trackedConn, error) {
 	if s.mode != ModeStartTLS {
 		diag := "TLS is not configured on this server"
 		if s.mode == ModeLDAPS {
 			diag = "connection is already encrypted"
 		}
 		_ = w.write(extendedResultPacket(msgID, resultUnwillingToPerform, diag, startTLSOID))
-		return nil, false
+		return nil, nil
 	}
-	tlsConn := tls.Server(tc, s.tlsConfig)
-	if err := w.write(extendedResultPacket(msgID, resultSuccess, "", startTLSOID)); err != nil {
-		return nil, false
-	}
-	if err := tlsConn.Handshake(); err != nil {
+	upgraded, err := w.upgradeToTLS(extendedResultPacket(msgID, resultSuccess, "", startTLSOID), s.tlsConfig)
+	if err != nil {
 		s.log.Warn("ldap starttls handshake failed", "ip", peer, "error", err)
-		return nil, false
+		return nil, err
 	}
-	// Re-wrap so the upgraded channel carries bind state; it starts
-	// unbound and the client re-binds over the encrypted channel.
-	upgraded := &trackedConn{Conn: tlsConn}
 	s.log.Info("ldap starttls established", "ip", peer)
-	return upgraded, true
+	return upgraded, nil
 }
 
 // collectEntries resolves base+scope to candidate entries. noSuch is

@@ -2,11 +2,52 @@ package ldap
 
 import (
 	"bufio"
+	"errors"
+	"io"
 	"net"
+	"time"
 
 	ber "github.com/go-asn1-ber/asn1-ber"
 	goldap "github.com/go-ldap/ldap/v3"
 )
+
+// Message size and timing bounds. Requests are small (a bind or a
+// search fits in a few kilobytes); the cap only bites on lying length
+// prefixes. The read timeout is generous on purpose: long-lived pool
+// connections (e.g. Stalwart) sit idle between operations.
+const (
+	maxLDAPMessageBytes = 1 << 20
+	ldapReadTimeout     = 5 * time.Minute
+	ldapWriteTimeout    = 30 * time.Second
+)
+
+// boundedReader caps the bytes one message may consume from the
+// connection, so a fake length prefix cannot make the server buffer
+// gigabytes while waiting for bytes that never arrive. The budget
+// resets for every message. A package-level ber limit is deliberately
+// avoided: it would also cap the LDAP client running in this same
+// process.
+type boundedReader struct {
+	r      io.Reader
+	budget int
+}
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	if b.budget <= 0 {
+		return 0, errors.New("ldap: message exceeds size limit")
+	}
+	if len(p) > b.budget {
+		p = p[:b.budget]
+	}
+	n, err := b.r.Read(p)
+	b.budget -= n
+	return n, err
+}
+
+func (b *boundedReader) reset(r io.Reader) {
+	b.r = r
+	b.budget = maxLDAPMessageBytes
+}
 
 // opResponseTag maps a request operation to the APPLICATION tag of its
 // LDAPResult-shaped response, so rejected mutations answer in the form
@@ -32,29 +73,48 @@ func opResponseTag(app uint64) ber.Tag {
 	}
 }
 
+// spawn runs fn for one connection. A panic is recovered here, never
+// in the read loop: recover does not cross goroutine boundaries, so
+// the loop's own recover cannot cover handlers. The panic is reported
+// with the offender's address and only its connection is closed — the
+// process, and every other connection, survives.
+func (s *Server) spawn(peer string, w *connWriter, fn func()) {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				s.handlePanic(peer, r)
+				w.closeCurrent()
+			}
+		}()
+		fn()
+	}()
+}
+
 // serveConn runs one accepted connection until it closes, errors, or
-// unbinds. A panic in any single connection is recovered here so only
-// the offending connection drops — never the process — and the drop is
-// reported with the offender's address.
+// unbinds.
 func (s *Server) serveConn(raw net.Conn) {
 	peer := peerAddr(raw)
 	tc, ok := raw.(*trackedConn)
 	if !ok {
 		tc = &trackedConn{Conn: raw}
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			s.handlePanic(peer, r)
-		}
-	}()
 	w := &connWriter{conn: tc}
-	br := bufio.NewReader(tc)
-	// closeConn always terminates the CURRENT transport: the StartTLS
+	limited := &boundedReader{}
+	limited.reset(tc)
+	br := bufio.NewReader(limited)
+	// cur always terminates the CURRENT transport: the StartTLS
 	// upgrade swaps it, so the deferred close must follow the swap.
 	cur := net.Conn(tc)
 	defer func() { _ = cur.Close() }()
 
 	for {
+		// Bound both the wait for an unfinished message and its
+		// total size: a stalled or lying client only costs this
+		// connection, and only up to the budget.
+		limited.reset(cur)
+		_ = cur.SetReadDeadline(time.Now().Add(ldapReadTimeout))
 		pkt, err := ber.ReadPacket(br)
 		if err != nil {
 			return
@@ -71,13 +131,13 @@ func (s *Server) serveConn(raw net.Conn) {
 			dn, password, simple, err := parseBindRequest(op)
 			if err != nil {
 				id, w := msgID, w
-				go func() {
+				s.spawn(peer, w, func() {
 					_ = w.write(resultPacket(id, ber.Tag(goldap.ApplicationBindResponse), resultProtocolError, ""))
-				}()
+				})
 				continue
 			}
 			r := &bindRequest{msgID: msgID, dn: dn, password: password, simple: simple, peer: peer, tc: tc}
-			go s.handleBind(w, r)
+			s.spawn(peer, w, func() { s.handleBind(w, r) })
 		case goldap.ApplicationUnbindRequest:
 			return
 		case goldap.ApplicationAbandonRequest:
@@ -86,37 +146,42 @@ func (s *Server) serveConn(raw net.Conn) {
 			sr, err := parseSearchRequest(op)
 			if err != nil {
 				id, w := msgID, w
-				go func() {
+				s.spawn(peer, w, func() {
 					_ = w.write(resultPacket(id, ber.Tag(goldap.ApplicationSearchResultDone), resultProtocolError, ""))
-				}()
+				})
 				continue
 			}
 			sr.msgID, sr.peer, sr.tc = msgID, peer, tc
-			go s.handleSearch(w, sr)
+			s.spawn(peer, w, func() { s.handleSearch(w, sr) })
 		case goldap.ApplicationExtendedRequest:
 			name, err := parseExtendedRequest(op)
 			if err != nil {
 				id, w := msgID, w
-				go func() {
+				s.spawn(peer, w, func() {
 					_ = w.write(extendedResultPacket(id, resultProtocolError, "", ""))
-				}()
+				})
 				continue
 			}
 			if name != startTLSOID {
 				id, w := msgID, w
-				go s.handleUnsupportedExtended(w, id, name)
+				s.spawn(peer, w, func() { s.handleUnsupportedExtended(w, id, name) })
 				continue
 			}
 			// StartTLS runs synchronously in the read loop so no
 			// later request interleaves with the handshake.
-			upgraded, ok := s.handleStartTLS(w, msgID, tc, peer)
-			if !ok {
+			upgraded, err := s.handleStartTLS(w, msgID, peer)
+			if err != nil {
 				return
 			}
+			if upgraded == nil {
+				// Refused for this mode, but answered: the
+				// client stays connected.
+				continue
+			}
 			tc = upgraded
-			w.swap(tc)
 			cur = net.Conn(tc)
-			br = bufio.NewReader(tc)
+			limited.reset(cur)
+			br = bufio.NewReader(limited)
 		default:
 			// Mutations and compares are read-only rejections; an
 			// unrecognized operation drops the connection since no
@@ -129,9 +194,9 @@ func (s *Server) serveConn(raw net.Conn) {
 				return
 			}
 			id, tag, w := msgID, opResponseTag(uint64(op.Tag)), w
-			go func() {
+			s.spawn(peer, w, func() {
 				_ = w.write(resultPacket(id, tag, resultUnwillingToPerform, "operation not supported by this server"))
-			}()
+			})
 		}
 	}
 }

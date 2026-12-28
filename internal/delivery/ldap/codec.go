@@ -1,10 +1,12 @@
 package ldap
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
 	"sync"
+	"time"
 
 	ber "github.com/go-asn1-ber/asn1-ber"
 	goldap "github.com/go-ldap/ldap/v3"
@@ -235,11 +237,18 @@ func resultPacket(msgID int64, appTag ber.Tag, code int, diag string) *ber.Packe
 
 // extendedResultPacket is resultPacket plus the extended response name
 // (responseName [10], RFC 4511 §4.12), which clients require on
-// StartTLS answers.
+// StartTLS answers. Children must be complete before the parent is
+// appended: AppendChild snapshots the child's bytes into the parent,
+// so a later mutation would fall outside the encoded length.
 func extendedResultPacket(msgID int64, code int, diag, name string) *ber.Packet {
-	env := resultPacket(msgID, ber.Tag(goldap.ApplicationExtendedResponse), code, diag)
-	op := env.Children[1]
-	op.AppendChild(ber.NewString(ber.ClassContext, ber.TypePrimitive, ber.Tag(10), name, "Response Name"))
+	env := ber.Encode(ber.ClassUniversal, ber.TypeConstructed, ber.TagSequence, nil, "LDAP Response")
+	env.AppendChild(ber.NewInteger(ber.ClassUniversal, ber.TypePrimitive, ber.TagInteger, msgID, "MessageID"))
+	res := ber.Encode(ber.ClassApplication, ber.TypeConstructed, ber.Tag(goldap.ApplicationExtendedResponse), nil, "Result")
+	res.AppendChild(ber.NewInteger(ber.ClassUniversal, ber.TypePrimitive, ber.TagEnumerated, code, "Result Code"))
+	res.AppendChild(ber.NewString(ber.ClassUniversal, ber.TypePrimitive, ber.TagOctetString, "", "Matched DN"))
+	res.AppendChild(ber.NewString(ber.ClassUniversal, ber.TypePrimitive, ber.TagOctetString, diag, "Diagnostic Message"))
+	res.AppendChild(ber.NewString(ber.ClassContext, ber.TypePrimitive, ber.Tag(10), name, "Response Name"))
+	env.AppendChild(res)
 	return env
 }
 
@@ -284,13 +293,40 @@ type connWriter struct {
 func (w *connWriter) write(pkt *ber.Packet) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return writeFull(w.conn, pkt.Bytes())
+	// A client that never reads must not pin a handler goroutine
+	// forever; each write gets its own bounded window.
+	if err := w.conn.SetWriteDeadline(time.Now().Add(ldapWriteTimeout)); err != nil {
+		return err
+	}
+	err := writeFull(w.conn, pkt.Bytes())
+	_ = w.conn.SetWriteDeadline(time.Time{})
+	return err
 }
 
-func (w *connWriter) swap(conn net.Conn) {
+// upgradeToTLS writes pkt and performs the TLS handshake atomically:
+// the lock is held across both, so no handler goroutine can slip a
+// plaintext write in between. It returns the rewrapped connection.
+func (w *connWriter) upgradeToTLS(pkt *ber.Packet, cfg *tls.Config) (*trackedConn, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.conn = conn
+	if err := writeFull(w.conn, pkt.Bytes()); err != nil {
+		return nil, err
+	}
+	tlsConn := tls.Server(w.conn, cfg)
+	if err := tlsConn.Handshake(); err != nil {
+		return nil, err
+	}
+	upgraded := &trackedConn{Conn: tlsConn}
+	w.conn = upgraded
+	return upgraded, nil
+}
+
+// closeCurrent drops the connection behind the writer, whatever
+// transport it currently runs on.
+func (w *connWriter) closeCurrent() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_ = w.conn.Close()
 }
 
 func writeFull(conn net.Conn, b []byte) error {
