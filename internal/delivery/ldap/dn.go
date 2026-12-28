@@ -1,5 +1,6 @@
 // Package ldap serves IdentityHub users and groups over the LDAP
-// protocol (TECH_SPEC §6.4) via github.com/vjeantet/ldapserver.
+// protocol (TECH_SPEC §6.4) through its own BER codec on top of
+// github.com/go-asn1-ber/asn1-ber (no GPL dependencies).
 // Credentials always verify through usecase/auth (LoginLegacy), so
 // legacy binds share password policy, directory JIT and audit with
 // every other login path. Binds stay password-only: no MFA gate

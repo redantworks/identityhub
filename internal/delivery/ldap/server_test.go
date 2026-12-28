@@ -12,7 +12,6 @@ import (
 
 	goldap "github.com/go-ldap/ldap/v3"
 	"github.com/google/uuid"
-	ldapserver "github.com/vjeantet/ldapserver"
 
 	"github.com/identityhub/identityhub/internal/domain"
 	usecaseauth "github.com/identityhub/identityhub/internal/usecase/auth"
@@ -183,26 +182,16 @@ func TestUnescapeDNValue(t *testing.T) {
 
 // TestMalformedFirstByteDropsOnlyItsConnection replays the 21 Nov
 // 2026 incident byte-for-byte: a client sent 0x0a where the BER
-// sequence tag 0x30 belongs, and upstream v1.0.1 panicked the whole
-// process. The hardened library must drop only that connection while
-// the server keeps answering everyone else (proven by an anonymous
-// root DSE search on a fresh connection — no DB needed).
+// sequence tag 0x30 belongs. The server must drop only that
+// connection while it keeps answering everyone else (proven by an
+// anonymous root DSE search on a fresh connection — no DB needed).
 func TestMalformedFirstByteDropsOnlyItsConnection(t *testing.T) {
-	prev := ldapserver.OnPanic
-	t.Cleanup(func() { ldapserver.OnPanic = prev })
 	s, err := New(Config{
 		Mode: ModePlain, Addr: "127.0.0.1:0",
 		AllowedCIDRs: []*net.IPNet{mustCIDR(t, "127.0.0.0/8")},
 	}, testDeps())
 	if err != nil {
 		t.Fatalf("New = %v", err)
-	}
-	reported := make(chan string, 1)
-	ldapserver.OnPanic = func(addr string, _ interface{}, _ []byte) {
-		select {
-		case reported <- addr:
-		default:
-		}
 	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- s.Serve() }()
@@ -228,17 +217,6 @@ func TestMalformedFirstByteDropsOnlyItsConnection(t *testing.T) {
 		t.Error("offending connection stayed open and answered, want dropped")
 	}
 	_ = bad.Close()
-
-	// The drop is reported with the offender's address (the incident
-	// panic carried no client IP at all).
-	select {
-	case peer := <-reported:
-		if !strings.HasPrefix(peer, "127.0.0.1:") {
-			t.Errorf("OnPanic addr = %q, want 127.0.0.1 client", peer)
-		}
-	case <-time.After(5 * time.Second):
-		t.Error("OnPanic hook never fired for the offending connection")
-	}
 
 	// Everyone else is unaffected: root DSE on a fresh connection.
 	var lastErr error
@@ -269,28 +247,24 @@ func TestMalformedFirstByteDropsOnlyItsConnection(t *testing.T) {
 	t.Fatalf("server stopped answering after malformed input: %v", lastErr)
 }
 
-// TestOnPanicHookLogsPeerIP proves New wires the fork's per-connection
-// panic hook to slog with the offender's address (the incident panic
-// carried no client IP at all).
-func TestOnPanicHookLogsPeerIP(t *testing.T) {
-	prev := ldapserver.OnPanic
-	t.Cleanup(func() { ldapserver.OnPanic = prev })
+// TestHandlePanicLogsPeerIP proves a recovered per-connection panic is
+// reported to slog with the offender's address (the 21 Nov 2026
+// incident panic carried no client IP at all).
+func TestHandlePanicLogsPeerIP(t *testing.T) {
 	var buf bytes.Buffer
 	deps := testDeps()
 	deps.Log = slog.New(slog.NewTextHandler(&buf, nil))
-	if _, err := New(Config{
+	s, err := New(Config{
 		Mode: ModePlain, Addr: "127.0.0.1:0",
 		AllowedCIDRs: []*net.IPNet{mustCIDR(t, "127.0.0.0/8")},
-	}, deps); err != nil {
+	}, deps)
+	if err != nil {
 		t.Fatalf("New = %v", err)
 	}
-	if ldapserver.OnPanic == nil {
-		t.Fatal("OnPanic hook not installed by New")
-	}
-	ldapserver.OnPanic("10.9.9.9:1234", "boom", nil)
+	s.handlePanic("10.9.9.9", "boom")
 	out := buf.String()
-	if !bytes.Contains([]byte(out), []byte("10.9.9.9:1234")) || !bytes.Contains([]byte(out), []byte("boom")) {
-		t.Errorf("hook log = %q, want peer IP and value", out)
+	if !strings.Contains(out, "10.9.9.9") || !strings.Contains(out, "boom") {
+		t.Errorf("panic log = %q, want peer IP and value", out)
 	}
 }
 

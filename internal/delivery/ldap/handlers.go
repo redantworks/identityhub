@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	goldapmessage "github.com/lor00x/goldap/message"
-	ldapserver "github.com/vjeantet/ldapserver"
 
 	"github.com/identityhub/identityhub/internal/domain"
 	"github.com/identityhub/identityhub/internal/metrics"
@@ -31,31 +29,26 @@ const (
 // unauthenticated bind (DN without password) fails closed. Malformed
 // DNs are protocol rejections (not audited, like undecodable HTTP
 // bodies); every real credential check is audited inside LoginLegacy.
-func (s *Server) handleBind(w ldapserver.ResponseWriter, m *ldapserver.Message) {
-	r := m.GetBindRequest()
-	ip := peerIP(m)
+func (s *Server) handleBind(w *connWriter, r *bindRequest) {
+	ip := r.peer
 	fail := func(code int, diag string) {
-		res := ldapserver.NewBindResponse(code)
-		res.SetDiagnosticMessage(diag)
-		w.Write(res)
+		_ = w.write(resultPacket(r.msgID, applicationBindResponseTag, code, diag))
 	}
-	if r.AuthenticationChoice() != "simple" {
-		fail(ldapserver.LDAPResultAuthMethodNotSupported, "only simple bind is supported")
+	if !r.simple {
+		fail(resultAuthMethodNotSupported, "only simple bind is supported")
 		return
 	}
-	dn := string(r.Name())
-	password := string(r.AuthenticationSimple())
-	if dn == "" && password == "" {
-		w.Write(ldapserver.NewBindResponse(ldapserver.LDAPResultSuccess))
+	if r.dn == "" && r.password == "" {
+		_ = w.write(resultPacket(r.msgID, applicationBindResponseTag, resultSuccess, ""))
 		return
 	}
-	if dn == "" || password == "" {
-		fail(ldapserver.LDAPResultInvalidCredentials, "invalid credentials")
+	if r.dn == "" || r.password == "" {
+		fail(resultInvalidCredentials, "invalid credentials")
 		return
 	}
-	username, err := s.dn.ParseBindDN(dn)
+	username, err := s.dn.ParseBindDN(r.dn)
 	if err != nil {
-		fail(ldapserver.LDAPResultInvalidCredentials, err.Error())
+		fail(resultInvalidCredentials, err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -63,42 +56,40 @@ func (s *Server) handleBind(w ldapserver.ResponseWriter, m *ldapserver.Message) 
 	// Recently verified local binds skip argon2 through the bind cache.
 	// The cached path still re-checks live account state and audits, so
 	// its result mapping is identical to the full login below.
-	if uid, ok := s.cachedBindUser(ctx, username, password); ok {
+	if uid, ok := s.cachedBindUser(ctx, username, r.password); ok {
 		u, err := s.auth.ConfirmCachedBind(ctx, uid, domain.MethodLDAP, ip)
-		s.writeBindResult(w, m, u, err, username, ip)
+		s.writeBindResult(w, r, u, err, username, ip)
 		return
 	}
 	u, err := s.auth.LoginLegacy(ctx, usecaseauth.LegacyLoginInput{
-		Username: username, Password: password, IP: ip, Method: domain.MethodLDAP,
+		Username: username, Password: r.password, IP: ip, Method: domain.MethodLDAP,
 	})
 	if err == nil && u.Source == domain.SourceLocal {
-		s.rememberBind(ctx, username, password, u.ID)
+		s.rememberBind(ctx, username, r.password, u.ID)
 	}
-	s.writeBindResult(w, m, u, err, username, ip)
+	s.writeBindResult(w, r, u, err, username, ip)
 }
 
 // writeBindResult maps a legacy login outcome to the bind response.
-func (s *Server) writeBindResult(w ldapserver.ResponseWriter, m *ldapserver.Message, u domain.User, err error, username, ip string) {
+func (s *Server) writeBindResult(w *connWriter, r *bindRequest, u domain.User, err error, username, ip string) {
 	fail := func(code int, diag string) {
 		metrics.ObserveAuthFailure(domain.MethodLDAP, metrics.AppGlobal)
 		metrics.ObserveLegacyBind(domain.MethodLDAP, false)
-		res := ldapserver.NewBindResponse(code)
-		res.SetDiagnosticMessage(diag)
-		w.Write(res)
+		_ = w.write(resultPacket(r.msgID, applicationBindResponseTag, code, diag))
 	}
 	switch {
 	case err == nil:
-		s.markBound(m.Client, u.Username)
+		s.markBound(r.tc, u.Username)
 		s.log.Info("ldap bind", "username", u.Username, "ip", ip)
 		metrics.ObserveLegacyBind(domain.MethodLDAP, true)
-		w.Write(ldapserver.NewBindResponse(ldapserver.LDAPResultSuccess))
+		_ = w.write(resultPacket(r.msgID, applicationBindResponseTag, resultSuccess, ""))
 	case errors.Is(err, domain.ErrForbidden):
-		fail(ldapserver.LDAPResultInvalidCredentials, "account disabled")
+		fail(resultInvalidCredentials, "account disabled")
 	case errors.Is(err, usecaseauth.ErrDirectoryUnavailable):
 		s.log.Error("ldap bind: directory unavailable", "username", username, "ip", ip)
-		fail(ldapserver.LDAPResultUnavailable, "directory unavailable, try again later")
+		fail(resultUnavailable, "directory unavailable, try again later")
 	default:
-		fail(ldapserver.LDAPResultInvalidCredentials, "invalid credentials")
+		fail(resultInvalidCredentials, "invalid credentials")
 	}
 }
 
@@ -131,48 +122,43 @@ func (s *Server) rememberBind(ctx context.Context, username, password string, us
 // handleSearch serves the users/groups tree to bound connections.
 // Anonymous clients may only read the root DSE; anything else needs a
 // bound user.
-func (s *Server) handleSearch(w ldapserver.ResponseWriter, m *ldapserver.Message) {
-	r := m.GetSearchRequest()
-	// SearchResultDone carries no diagnostic message in this library
-	// version, so failures are result codes plus server-side logs.
+func (s *Server) handleSearch(w *connWriter, r *searchRequest) {
 	done := func(code int) {
-		w.Write(ldapserver.NewSearchResultDoneResponse(code))
+		_ = w.write(resultPacket(r.msgID, applicationSearchDoneTag, code, ""))
 	}
-	base := strings.TrimSpace(string(r.BaseObject()))
-	scope := int(r.Scope())
-	if !s.isBound(m.Client) && !isRootDSEProbe(base, scope) {
-		s.log.Warn("ldap search from unbound connection", "base", base, "ip", peerIP(m))
-		done(ldapserver.LDAPResultInsufficientAccessRights)
+	base := strings.TrimSpace(r.base)
+	if !s.isBound(r.tc) && !isRootDSEProbe(base, r.scope) {
+		s.log.Warn("ldap search from unbound connection", "base", base, "ip", r.peer)
+		done(resultInsufficientAccessRights)
 		return
 	}
-	f, err := parseFilter(r.FilterString())
+	f, err := parseFilter(r.filter)
 	if err != nil {
-		s.log.Warn("ldap search: bad filter", "filter", r.FilterString(), "ip", peerIP(m))
-		done(ldapserver.LDAPResultProtocolError)
+		s.log.Warn("ldap search: bad filter", "filter", r.filter, "ip", r.peer)
+		done(resultProtocolError)
 		return
 	}
 	if f.unsupported() {
 		s.log.Warn("ldap search uses ordering or extensible matching, which never matches here",
-			"filter", r.FilterString(), "ip", peerIP(m))
+			"filter", r.filter, "ip", r.peer)
 	}
 	// Attribute selection: empty or "*" means all user attributes.
 	want := map[string]bool{}
-	for _, a := range r.Attributes() {
-		want[strings.ToLower(string(a))] = true
+	for _, a := range r.attrs {
+		want[strings.ToLower(a)] = true
 	}
 	allAttrs := len(want) == 0 || want["*"]
-	typesOnly := bool(r.TypesOnly())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	candidates, noSuch, err := s.collectEntries(ctx, base, scope, f)
+	candidates, noSuch, err := s.collectEntries(ctx, base, r.scope, f)
 	if err != nil {
 		s.log.Error("ldap search failed", "base", base, "error", err)
-		done(ldapserver.LDAPResultOperationsError)
+		done(resultOperationsError)
 		return
 	}
 	if noSuch {
-		done(ldapserver.LDAPResultNoSuchObject)
+		done(resultNoSuchObject)
 		return
 	}
 	var matched []*entry
@@ -181,14 +167,13 @@ func (s *Server) handleSearch(w ldapserver.ResponseWriter, m *ldapserver.Message
 			matched = append(matched, e)
 		}
 	}
-	sizeLimit := int(r.SizeLimit())
-	code := ldapserver.LDAPResultSuccess
-	if sizeLimit > 0 && len(matched) > sizeLimit {
-		matched = matched[:sizeLimit]
-		code = ldapserver.LDAPResultSizeLimitExceeded
+	code := resultSuccess
+	if r.sizeLimit > 0 && len(matched) > r.sizeLimit {
+		matched = matched[:r.sizeLimit]
+		code = resultSizeLimitExceeded
 	}
 	for _, e := range matched {
-		writeEntry(w, e, want, allAttrs, typesOnly)
+		writeEntry(w, r.msgID, e, want, allAttrs, r.typesOnly)
 	}
 	done(code)
 }
@@ -199,42 +184,34 @@ func isRootDSEProbe(base string, scope int) bool {
 	return strings.TrimSpace(base) == "" && scope == scopeBaseObject
 }
 
-// handleStartTLS upgrades the connection to TLS in starttls mode (the
-// library runs this handler synchronously so no request interleaves
-// with the handshake). The bind state resets across the upgrade: the
-// client re-binds over the encrypted channel.
-func (s *Server) handleStartTLS(w ldapserver.ResponseWriter, m *ldapserver.Message) {
+// handleStartTLS upgrades the connection to TLS in starttls mode. It
+// runs synchronously in the read loop so no request interleaves with
+// the handshake. The bind state resets across the upgrade: the client
+// re-binds over the encrypted channel. The second return reports
+// whether the upgrade succeeded; on failure the caller drops the
+// connection.
+func (s *Server) handleStartTLS(w *connWriter, msgID int64, tc *trackedConn, peer string) (*trackedConn, bool) {
 	if s.mode != ModeStartTLS {
-		res := ldapserver.NewExtendedResponse(ldapserver.LDAPResultUnwillingToPerform)
-		res.SetResponseName(ldapserver.NoticeOfStartTLS)
+		diag := "TLS is not configured on this server"
 		if s.mode == ModeLDAPS {
-			res.SetDiagnosticMessage("connection is already encrypted")
-		} else {
-			res.SetDiagnosticMessage("TLS is not configured on this server")
+			diag = "connection is already encrypted"
 		}
-		w.Write(res)
-		return
+		_ = w.write(extendedResultPacket(msgID, resultUnwillingToPerform, diag, startTLSOID))
+		return nil, false
 	}
-	tlsConn := tls.Server(m.Client.GetConn(), s.tlsConfig)
-	res := ldapserver.NewExtendedResponse(ldapserver.LDAPResultSuccess)
-	res.SetResponseName(ldapserver.NoticeOfStartTLS)
-	w.Write(res)
+	tlsConn := tls.Server(tc, s.tlsConfig)
+	if err := w.write(extendedResultPacket(msgID, resultSuccess, "", startTLSOID)); err != nil {
+		return nil, false
+	}
 	if err := tlsConn.Handshake(); err != nil {
-		s.log.Warn("ldap starttls handshake failed", "ip", peerIP(m), "error", err)
-		return
+		s.log.Warn("ldap starttls handshake failed", "ip", peer, "error", err)
+		return nil, false
 	}
 	// Re-wrap so the upgraded channel carries bind state; it starts
 	// unbound and the client re-binds over the encrypted channel.
-	m.Client.SetConn(&trackedConn{Conn: tlsConn})
-	s.log.Info("ldap starttls established", "ip", peerIP(m))
-}
-
-// handleNotFound rejects directory mutations and every other operation
-// the read-only provider does not implement.
-func handleNotFound(w ldapserver.ResponseWriter, r *ldapserver.Message) {
-	res := ldapserver.NewResponse(ldapserver.LDAPResultUnwillingToPerform)
-	res.SetDiagnosticMessage("operation not supported by this server")
-	w.Write(res)
+	upgraded := &trackedConn{Conn: tlsConn}
+	s.log.Info("ldap starttls established", "ip", peer)
+	return upgraded, true
 }
 
 // collectEntries resolves base+scope to candidate entries. noSuch is
@@ -567,24 +544,22 @@ var displayNames = map[string]string{
 
 // writeEntry writes one search result entry honoring the attribute
 // selection.
-func writeEntry(w ldapserver.ResponseWriter, e *entry, want map[string]bool, all, typesOnly bool) {
-	res := ldapserver.NewSearchResultEntry(e.dn)
+func writeEntry(w *connWriter, msgID int64, e *entry, want map[string]bool, all, typesOnly bool) {
+	var attrs []namedValues
 	for name, values := range e.attrs {
 		if !all && !want[name] {
 			continue
 		}
-		vals := make([]goldapmessage.AttributeValue, 0, len(values))
+		var vals []string
 		if !typesOnly {
-			for _, v := range values {
-				vals = append(vals, goldapmessage.AttributeValue(v))
-			}
+			vals = values
 		}
 		if display, ok := displayNames[name]; ok {
 			name = display
 		}
-		res.AddAttribute(goldapmessage.AttributeDescription(name), vals...)
+		attrs = append(attrs, namedValues{name: name, values: vals})
 	}
-	w.Write(res)
+	_ = w.write(searchEntryPacket(msgID, e.dn, attrs))
 }
 
 // ---------- entry builders ----------
@@ -712,18 +687,6 @@ func (s *Server) markBound(client any, username string) {
 func (s *Server) isBound(client any) bool {
 	tc, ok := trackedOf(client)
 	return ok && tc.isBound()
-}
-
-// peerIP returns the peer IP without the port for audit and logs.
-func peerIP(m *ldapserver.Message) string {
-	if m == nil || m.Client == nil || m.Client.Addr() == nil {
-		return ""
-	}
-	host, _, err := net.SplitHostPort(m.Client.Addr().String())
-	if err != nil {
-		return m.Client.Addr().String()
-	}
-	return host
 }
 
 // cutPrefixFold cuts prefix case-insensitively.

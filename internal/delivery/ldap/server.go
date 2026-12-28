@@ -6,11 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"strings"
 	"sync"
 	"time"
-
-	ldapserver "github.com/vjeantet/ldapserver"
 
 	"github.com/identityhub/identityhub/internal/domain"
 	usecaseauth "github.com/identityhub/identityhub/internal/usecase/auth"
@@ -23,9 +20,9 @@ type Config struct {
 	Mode string
 	// Addr is the TCP listen address, e.g. ":1389".
 	Addr string
-	// AllowedCIDRs is the IP whitelist, enforced in OnNewConnection
-	// before any LDAP bytes are parsed. Plaintext mode requires it;
-	// empty means no restriction in TLS modes.
+	// AllowedCIDRs is the IP whitelist, enforced in Accept before any
+	// LDAP bytes are parsed. Plaintext mode requires it; empty means
+	// no restriction in TLS modes.
 	AllowedCIDRs []*net.IPNet
 	// TLSCertFile/TLSKeyFile hold the managed certificate pair for
 	// ldaps/starttls modes.
@@ -65,25 +62,28 @@ type Deps struct {
 // Server is one in-process LDAP listener. It is single-use: call Serve
 // once, then Stop.
 type Server struct {
-	mode      string
-	addr      string
-	dn        DNTree
-	srv       *ldapserver.Server
-	auth      *usecaseauth.Service
-	users     domain.UserStore
-	groups    domain.GroupStore
-	attrs     domain.UserAttrStore
-	log       *slog.Logger
+	mode string
+	addr string
+	dn   DNTree
+
+	auth    *usecaseauth.Service
+	users   domain.UserStore
+	groups  domain.GroupStore
+	attrs   domain.UserAttrStore
+	version domain.DirectoryVersioner
+	log     *slog.Logger
+
 	tlsConfig *tls.Config
-	ready     chan struct{}
-	stopOnce  sync.Once
-	// rawListener is the TCP listener under the (optional) TLS
-	// wrapper; Stop sets a past deadline on it to unblock Accept.
-	rawListener net.Listener
-	rawMutex    sync.Mutex
+
+	mu      sync.Mutex
+	ln      net.Listener
+	stopped bool
+	ready   chan struct{}
+	allow   []*net.IPNet
+
+	stopOnce sync.Once
 	// tree and binds cache whole-directory snapshots and verified
 	// local binds; version gates the bind cache (never TTL-only).
-	version   domain.DirectoryVersioner
 	tree      *treeCache
 	bindCache *bindCache
 }
@@ -115,6 +115,10 @@ func (c *trackedConn) isBound() bool {
 	return c.bound
 }
 
+// GetConn exposes the wrapper itself so bound-state helpers accept the
+// connection directly as well as through test doubles.
+func (c *trackedConn) GetConn() net.Conn { return c }
+
 // trackingListener wraps every accepted connection in a trackedConn.
 type trackingListener struct {
 	net.Listener
@@ -129,8 +133,7 @@ func (l *trackingListener) Accept() (net.Conn, error) {
 }
 
 // New validates cfg, loads TLS material for the TLS modes, and builds
-// the routed server. It quiets the library's stdout logger process-wide
-// (handlers log through slog instead).
+// the server.
 func New(cfg Config, d Deps) (*Server, error) {
 	switch cfg.Mode {
 	case ModePlain, ModeLDAPS, ModeStartTLS:
@@ -146,7 +149,7 @@ func New(cfg Config, d Deps) (*Server, error) {
 	if d.Auth == nil || d.Users == nil || d.Groups == nil {
 		return nil, errors.New("ldap: Auth, Users and Groups are required")
 	}
-	base := strings.TrimSpace(cfg.BaseDN)
+	base := cfg.BaseDN
 	if base == "" {
 		base = BaseDN
 	}
@@ -163,6 +166,7 @@ func New(cfg Config, d Deps) (*Server, error) {
 		auth: d.Auth, users: d.Users, groups: d.Groups, attrs: d.Attrs, log: log,
 		ready:   make(chan struct{}),
 		version: d.Version,
+		allow:   cfg.AllowedCIDRs,
 	}
 	s.tree = newTreeCache(d.Version, cfg.CacheTTL, log)
 	bindTTL := cfg.BindCacheTTL
@@ -180,22 +184,6 @@ func New(cfg Config, d Deps) (*Server, error) {
 		}
 		s.tlsConfig = tlsCfg
 	}
-	ldapserver.Logger = ldapserver.DiscardingLogger
-	// Per-connection panics (malformed packets) close only the
-	// offending connection; report them with the peer IP instead
-	// of failing silently.
-	ldapserver.OnPanic = func(addr string, recovered any, _ []byte) {
-		log.Warn("ldap recovered client panic", "ip", addr, "panic", recovered)
-	}
-	srv := ldapserver.NewServer()
-	srv.OnNewConnection = allowConn(cfg.AllowedCIDRs, log)
-	routes := ldapserver.NewRouteMux()
-	routes.Bind(s.handleBind)
-	routes.Search(s.handleSearch)
-	routes.Extended(s.handleStartTLS).RequestName(ldapserver.NoticeOfStartTLS).Label("StartTLS")
-	routes.NotFound(handleNotFound)
-	srv.Handle(routes)
-	s.srv = srv
 	return s, nil
 }
 
@@ -219,105 +207,127 @@ func loadTLSConfig(cfg Config) (*tls.Config, error) {
 	return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}, nil
 }
 
-// Serve blocks serving LDAP until Stop is called. It returns a bind
-// failure immediately, or nil after a clean Stop.
+// Serve blocks serving LDAP until Stop is called, then returns nil. A
+// bind failure returns immediately instead.
 func (s *Server) Serve() error {
-	tlsCfg := s.tlsConfig
-	// One option: capture the raw listener, wrap it for ldaps, then
-	// signal ready — so Addr is final once Ready fires.
-	opts := []func(*ldapserver.Server){func(srv *ldapserver.Server) {
-		s.rawMutex.Lock()
-		s.rawListener = srv.Listener
-		s.rawMutex.Unlock()
-		if s.mode == ModeLDAPS {
-			srv.Listener = tls.NewListener(srv.Listener, tlsCfg)
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return errors.New("ldap: server stopped")
+	}
+	s.mu.Unlock()
+	ln, err := net.Listen("tcp", s.addr)
+	if err != nil {
+		return err
+	}
+	if s.mode == ModeLDAPS {
+		ln = tls.NewListener(ln, s.tlsConfig)
+	}
+	s.mu.Lock()
+	s.ln = &trackingListener{Listener: ln}
+	close(s.ready)
+	s.mu.Unlock()
+	for {
+		c, err := s.ln.Accept()
+		if err != nil {
+			s.mu.Lock()
+			stopped := s.stopped
+			s.mu.Unlock()
+			if stopped {
+				return nil
+			}
+			s.log.Warn("ldap accept failed", "error", err)
+			continue
 		}
-		// Track after the TLS wrap so GetConn returns the wrapper in
-		// every mode (starttls re-wraps on upgrade in handleStartTLS).
-		srv.Listener = &trackingListener{srv.Listener}
-		close(s.ready)
-	}}
-	return s.srv.ListenAndServe(s.addr, opts...)
+		if !allowed(s.allow, c) {
+			s.log.Warn("ldap connection rejected by whitelist", "ip", peerAddr(c))
+			_ = c.Close()
+			continue
+		}
+		go s.serveConn(c)
+	}
 }
 
 // Ready closes once the listener accepts connections; Addr is valid
 // after that.
 func (s *Server) Ready() <-chan struct{} { return s.ready }
 
-// Addr returns the bound listener address (valid after Ready).
+// Addr returns the bound listener address (valid after Ready, nil
+// before Serve).
 func (s *Server) Addr() net.Addr {
-	if s.srv == nil || s.srv.Listener == nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ln == nil {
 		return nil
 	}
-	return s.srv.Listener.Addr()
+	return s.ln.Addr()
 }
 
-// Stop shuts the server down. The library's Stop only closes its done
-// channel while the accept loop blocks; closing the listener instead
-// would crash the loop on a nil connection, and a wakeup dial would
-// race a whitelist rejection against the shutdown notice — so Stop
-// sets a past deadline on the raw TCP listener. The loop treats the
-// resulting Accept timeout as "recheck the done channel and exit",
-// which is deterministic and opens no connection. A client
-// disconnect landing exactly inside Stop can still trip a
-// send-on-closed race inside the library; that panic can only fire
-// during shutdown (the process is exiting anyway), never while
-// serving.
+// Stop shuts the listener down; in-flight connections run to their own
+// close. It is idempotent and safe to call before Serve.
 func (s *Server) Stop() {
 	s.stopOnce.Do(func() {
-		done := make(chan struct{})
-		go func() {
-			s.srv.Stop()
-			close(done)
-		}()
-		s.rawMutex.Lock()
-		raw := s.rawListener
-		s.rawMutex.Unlock()
-		if tl, ok := raw.(*net.TCPListener); ok {
-			_ = tl.SetDeadline(time.Now())
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.stopped = true
+		if s.ln != nil {
+			_ = s.ln.Close()
 		}
-		<-done
 	})
 }
 
-// allowConn builds the OnNewConnection hook: connections outside the
-// whitelist are rejected before any LDAP bytes are parsed (TECH_SPEC
-// §6.4). An empty whitelist restricts nothing (TLS modes without one).
-//
-// Rejection closes the connection inside the hook instead of returning
-// an error: the library panics closing a nil response channel on the
-// hook-error path, while a pre-closed connection simply EOFs its first
-// read and tears down cleanly. Either way the server parses nothing.
-func allowConn(nets []*net.IPNet, log *slog.Logger) func(net.Conn) error {
-	reject := func(c net.Conn, host string) error {
-		log.Warn("ldap connection rejected by whitelist", "ip", host)
-		_ = c.Close()
-		return nil
+// handlePanic reports a recovered per-connection panic with the
+// offender's address, then the connection drops.
+func (s *Server) handlePanic(peer string, v any) {
+	s.log.Warn("ldap recovered client panic", "ip", peer, "panic", v)
+}
+
+// allowed reports whether c passes the IP whitelist, enforced at
+// accept time before any LDAP bytes are parsed (TECH_SPEC §6.4). An
+// empty whitelist restricts nothing (TLS modes without one).
+func allowed(nets []*net.IPNet, c net.Conn) bool {
+	if c == nil || c.RemoteAddr() == nil {
+		return false
 	}
+	if len(nets) == 0 {
+		return true
+	}
+	ip := net.ParseIP(hostOf(c))
+	if ip == nil {
+		return false
+	}
+	for _, n := range nets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// hostOf returns the peer IP without the port.
+func hostOf(c net.Conn) string {
+	addr := c.RemoteAddr().String()
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	return host
+}
+
+// allowConn builds the accept-time whitelist check: connections
+// outside the whitelist are closed before any LDAP bytes are parsed.
+// It shares the allowed predicate with the accept loop.
+func allowConn(nets []*net.IPNet, log *slog.Logger) func(net.Conn) error {
 	return func(c net.Conn) error {
 		if c == nil || c.RemoteAddr() == nil {
 			return errors.New("ldap: nil connection")
 		}
-		if len(nets) == 0 {
+		if allowed(nets, c) {
 			return nil
 		}
-		addr := ""
-		if c.RemoteAddr() != nil {
-			addr = c.RemoteAddr().String()
-		}
-		host, _, err := net.SplitHostPort(addr)
-		if err != nil {
-			host = addr
-		}
-		ip := net.ParseIP(host)
-		if ip == nil {
-			return reject(c, host)
-		}
-		for _, n := range nets {
-			if n.Contains(ip) {
-				return nil
-			}
-		}
-		return reject(c, host)
+		host := hostOf(c)
+		log.Warn("ldap connection rejected by whitelist", "ip", host)
+		_ = c.Close()
+		return nil
 	}
 }
