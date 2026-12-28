@@ -11,22 +11,29 @@ import (
 	goldap "github.com/go-ldap/ldap/v3"
 )
 
-// Message size and timing bounds. Requests are small (a bind or a
-// search fits in a few kilobytes); the cap only bites on lying length
-// prefixes. The read timeout is generous on purpose: long-lived pool
-// connections (e.g. Stalwart) sit idle between operations.
+// Message size, nesting and write bounds. Requests are small (a bind
+// or a search fits in a few kilobytes). The read timeout is generous
+// on purpose: long-lived pool connections (e.g. Stalwart) sit idle
+// between operations.
 const (
-	maxLDAPMessageBytes = 1 << 20
+	maxLDAPMessageBytes = 128 << 10
+	maxBERDepth         = 32
 	ldapReadTimeout     = 5 * time.Minute
 	ldapWriteTimeout    = 30 * time.Second
 )
 
+// The decoder copies every child into each of its parents, so memory
+// grows with size times depth and both need a bound. The depth limit
+// is only settable package-wide; it therefore also applies to the
+// upstream LDAP client, whose responses nest only a few levels.
+func init() { ber.MaxNestingDepth = maxBERDepth }
+
 // boundedReader caps the bytes one message may consume from the
 // connection, so a fake length prefix cannot make the server buffer
 // gigabytes while waiting for bytes that never arrive. The budget
-// resets for every message. A package-level ber limit is deliberately
-// avoided: it would also cap the LDAP client running in this same
-// process.
+// resets for every message. ber's package-level size limit is
+// deliberately unused: it would also cap the LDAP client running in
+// this same process.
 type boundedReader struct {
 	r      io.Reader
 	budget int
@@ -100,6 +107,13 @@ func (s *Server) serveConn(raw net.Conn) {
 	if !ok {
 		tc = &trackedConn{Conn: raw}
 	}
+	// Covers reading and decoding; handlers run on their own
+	// goroutines and are guarded by spawn.
+	defer func() {
+		if r := recover(); r != nil {
+			s.handlePanic(peer, r)
+		}
+	}()
 	w := &connWriter{conn: tc}
 	limited := &boundedReader{}
 	limited.reset(tc)

@@ -106,7 +106,7 @@ func TestBindPanicDropsOnlyItsConnection(t *testing.T) {
 }
 
 // TestOversizedPacketDroppedFast proves the size bound: a message
-// header lying about a 1 GiB body is dropped after the 1 MiB budget
+// header lying about a 1 GiB body is dropped after the size budget
 // is consumed, without waiting for the rest.
 func TestOversizedPacketDroppedFast(t *testing.T) {
 	s, err := New(Config{
