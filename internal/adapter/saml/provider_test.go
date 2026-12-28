@@ -3,7 +3,7 @@ package saml
 import (
 	"testing"
 
-	"github.com/identityhub/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/domain"
 )
 
 func TestMapSessionCustomAttributes(t *testing.T) {

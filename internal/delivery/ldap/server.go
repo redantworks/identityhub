@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/identityhub/identityhub/internal/domain"
-	usecaseauth "github.com/identityhub/identityhub/internal/usecase/auth"
+	"github.com/redantworks/identityhub/internal/domain"
+	usecaseauth "github.com/redantworks/identityhub/internal/usecase/auth"
 )
 
 // Config wires one LDAP listener (TECH_SPEC §6.4).

@@ -6,7 +6,7 @@ import (
 	"path"
 	"strings"
 
-	frontend "github.com/identityhub/identityhub/web"
+	frontend "github.com/redantworks/identityhub/web"
 )
 
 // serveSPA serves the embedded production build (web/dist). Exact file hits

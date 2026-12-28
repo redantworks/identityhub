@@ -9,8 +9,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/identityhub/identityhub/internal/domain"
-	usecaseauth "github.com/identityhub/identityhub/internal/usecase/auth"
+	"github.com/redantworks/identityhub/internal/domain"
+	usecaseauth "github.com/redantworks/identityhub/internal/usecase/auth"
 )
 
 // Sessions is the session-manager surface handlers need. *scs.SessionManager

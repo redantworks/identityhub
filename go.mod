@@ -1,4 +1,4 @@
-module github.com/identityhub/identityhub
+module github.com/redantworks/identityhub
 
 go 1.27.0
 

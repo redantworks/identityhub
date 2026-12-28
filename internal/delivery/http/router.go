@@ -9,7 +9,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/identityhub/identityhub/internal/metrics"
+	"github.com/redantworks/identityhub/internal/metrics"
 )
 
 // Pinger abstracts the readiness check so tests inject a stub.

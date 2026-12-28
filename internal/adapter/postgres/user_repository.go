@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/identityhub/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/domain"
 )
 
 // UserRepository implements domain.UserStore with pgx.

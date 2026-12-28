@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/identityhub/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/domain"
 )
 
 // replayCache answers each AuthnRequest ID at most once (TECH_SPEC §2:

@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/identityhub/identityhub/internal/domain"
-	"github.com/identityhub/identityhub/internal/metrics"
-	usecaseauth "github.com/identityhub/identityhub/internal/usecase/auth"
+	"github.com/redantworks/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/metrics"
+	usecaseauth "github.com/redantworks/identityhub/internal/usecase/auth"
 )
 
 // LDAP search scopes (RFC 4511 §4.5.1.2).

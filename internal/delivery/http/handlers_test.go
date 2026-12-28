@@ -19,12 +19,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"github.com/identityhub/identityhub/internal/domain"
-	"github.com/identityhub/identityhub/internal/metrics"
-	usecaseapikey "github.com/identityhub/identityhub/internal/usecase/apikey"
-	usecaseaudit "github.com/identityhub/identityhub/internal/usecase/audit"
-	usecaseauth "github.com/identityhub/identityhub/internal/usecase/auth"
-	usecaseuser "github.com/identityhub/identityhub/internal/usecase/user"
+	"github.com/redantworks/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/metrics"
+	usecaseapikey "github.com/redantworks/identityhub/internal/usecase/apikey"
+	usecaseaudit "github.com/redantworks/identityhub/internal/usecase/audit"
+	usecaseauth "github.com/redantworks/identityhub/internal/usecase/auth"
+	usecaseuser "github.com/redantworks/identityhub/internal/usecase/user"
 )
 
 // ---------- fakes ----------

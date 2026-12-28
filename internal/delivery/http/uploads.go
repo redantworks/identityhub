@@ -7,8 +7,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/identityhub/identityhub/internal/adapter/storage"
-	"github.com/identityhub/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/adapter/storage"
+	"github.com/redantworks/identityhub/internal/domain"
 )
 
 // maxUploadFormBytes caps the multipart form: 10 MB of image plus header

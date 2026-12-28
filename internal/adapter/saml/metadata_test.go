@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/identityhub/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/domain"
 )
 
 const spMetadataNoCert = `<?xml version="1.0"?>

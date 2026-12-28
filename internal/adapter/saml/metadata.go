@@ -11,7 +11,7 @@ import (
 
 	csaml "github.com/crewjam/saml"
 
-	"github.com/identityhub/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/domain"
 )
 
 // maxSPMetadataBytes caps imported SP metadata (PRD §6.4). Real SP

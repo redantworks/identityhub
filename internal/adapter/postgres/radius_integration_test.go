@@ -9,8 +9,8 @@ import (
 
 	"github.com/google/uuid"
 
-	adaptercrypto "github.com/identityhub/identityhub/internal/adapter/crypto"
-	"github.com/identityhub/identityhub/internal/domain"
+	adaptercrypto "github.com/redantworks/identityhub/internal/adapter/crypto"
+	"github.com/redantworks/identityhub/internal/domain"
 )
 
 func testEncKey() [32]byte {

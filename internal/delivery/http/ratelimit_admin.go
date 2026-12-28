@@ -6,8 +6,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/identityhub/identityhub/internal/domain"
-	usecaseaudit "github.com/identityhub/identityhub/internal/usecase/audit"
+	"github.com/redantworks/identityhub/internal/domain"
+	usecaseaudit "github.com/redantworks/identityhub/internal/usecase/audit"
 )
 
 // userLimitKeys lists every per-user limiter key for u. Login and forgot

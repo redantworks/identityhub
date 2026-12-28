@@ -3,7 +3,7 @@ package postgres
 import (
 	"context"
 
-	"github.com/identityhub/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/domain"
 )
 
 // BrandingRepository implements domain.BrandingStore with pgx. The branding

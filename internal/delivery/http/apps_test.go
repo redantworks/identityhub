@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/identityhub/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/domain"
 )
 
 // The per-app "open in new tab" flag travels the same road as the other

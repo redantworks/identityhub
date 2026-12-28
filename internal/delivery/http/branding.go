@@ -3,7 +3,7 @@ package http
 import (
 	"net/http"
 
-	"github.com/identityhub/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/domain"
 )
 
 // ---------- branding ----------

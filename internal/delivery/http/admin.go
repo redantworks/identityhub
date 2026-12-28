@@ -13,8 +13,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/identityhub/identityhub/internal/domain"
-	usecaseuser "github.com/identityhub/identityhub/internal/usecase/user"
+	"github.com/redantworks/identityhub/internal/domain"
+	usecaseuser "github.com/redantworks/identityhub/internal/usecase/user"
 )
 
 // ---------- admin: users ----------

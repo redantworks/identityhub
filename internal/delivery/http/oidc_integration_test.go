@@ -33,14 +33,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	adaptercrypto "github.com/identityhub/identityhub/internal/adapter/crypto"
-	"github.com/identityhub/identityhub/internal/adapter/oidc"
-	"github.com/identityhub/identityhub/internal/adapter/postgres"
-	"github.com/identityhub/identityhub/internal/domain"
-	usecaseaudit "github.com/identityhub/identityhub/internal/usecase/audit"
-	usecaseauth "github.com/identityhub/identityhub/internal/usecase/auth"
-	usecaseoidcflow "github.com/identityhub/identityhub/internal/usecase/oidcflow"
-	usecaseuser "github.com/identityhub/identityhub/internal/usecase/user"
+	adaptercrypto "github.com/redantworks/identityhub/internal/adapter/crypto"
+	"github.com/redantworks/identityhub/internal/adapter/oidc"
+	"github.com/redantworks/identityhub/internal/adapter/postgres"
+	"github.com/redantworks/identityhub/internal/domain"
+	usecaseaudit "github.com/redantworks/identityhub/internal/usecase/audit"
+	usecaseauth "github.com/redantworks/identityhub/internal/usecase/auth"
+	usecaseoidcflow "github.com/redantworks/identityhub/internal/usecase/oidcflow"
+	usecaseuser "github.com/redantworks/identityhub/internal/usecase/user"
 )
 
 // RFC 7636 Appendix B test vector.

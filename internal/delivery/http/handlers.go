@@ -13,18 +13,18 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/identityhub/identityhub/internal/domain"
-	"github.com/identityhub/identityhub/internal/metrics"
-	usecaseapikey "github.com/identityhub/identityhub/internal/usecase/apikey"
-	usecaseapp "github.com/identityhub/identityhub/internal/usecase/app"
-	usecaseasset "github.com/identityhub/identityhub/internal/usecase/asset"
-	usecaseaudit "github.com/identityhub/identityhub/internal/usecase/audit"
-	usecaseauth "github.com/identityhub/identityhub/internal/usecase/auth"
-	usecasebranding "github.com/identityhub/identityhub/internal/usecase/branding"
-	usecasemfa "github.com/identityhub/identityhub/internal/usecase/mfa"
-	usecaseoidcflow "github.com/identityhub/identityhub/internal/usecase/oidcflow"
-	usecasesamlflow "github.com/identityhub/identityhub/internal/usecase/samlflow"
-	usecaseuser "github.com/identityhub/identityhub/internal/usecase/user"
+	"github.com/redantworks/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/metrics"
+	usecaseapikey "github.com/redantworks/identityhub/internal/usecase/apikey"
+	usecaseapp "github.com/redantworks/identityhub/internal/usecase/app"
+	usecaseasset "github.com/redantworks/identityhub/internal/usecase/asset"
+	usecaseaudit "github.com/redantworks/identityhub/internal/usecase/audit"
+	usecaseauth "github.com/redantworks/identityhub/internal/usecase/auth"
+	usecasebranding "github.com/redantworks/identityhub/internal/usecase/branding"
+	usecasemfa "github.com/redantworks/identityhub/internal/usecase/mfa"
+	usecaseoidcflow "github.com/redantworks/identityhub/internal/usecase/oidcflow"
+	usecasesamlflow "github.com/redantworks/identityhub/internal/usecase/samlflow"
+	usecaseuser "github.com/redantworks/identityhub/internal/usecase/user"
 )
 
 // Handlers serves the JSON API (TECH_SPEC §6.1). It translates HTTP into

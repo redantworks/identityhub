@@ -17,7 +17,7 @@ import (
 	csaml "github.com/crewjam/saml"
 	"github.com/google/uuid"
 
-	"github.com/identityhub/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/domain"
 )
 
 // Config wires the provider. Issuer is the public origin (APP_BASE_URL);

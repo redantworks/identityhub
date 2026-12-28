@@ -41,14 +41,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	adaptercrypto "github.com/identityhub/identityhub/internal/adapter/crypto"
-	"github.com/identityhub/identityhub/internal/adapter/postgres"
-	adaptersaml "github.com/identityhub/identityhub/internal/adapter/saml"
-	"github.com/identityhub/identityhub/internal/domain"
-	usecaseaudit "github.com/identityhub/identityhub/internal/usecase/audit"
-	usecaseauth "github.com/identityhub/identityhub/internal/usecase/auth"
-	usecasesamlflow "github.com/identityhub/identityhub/internal/usecase/samlflow"
-	usecaseuser "github.com/identityhub/identityhub/internal/usecase/user"
+	adaptercrypto "github.com/redantworks/identityhub/internal/adapter/crypto"
+	"github.com/redantworks/identityhub/internal/adapter/postgres"
+	adaptersaml "github.com/redantworks/identityhub/internal/adapter/saml"
+	"github.com/redantworks/identityhub/internal/domain"
+	usecaseaudit "github.com/redantworks/identityhub/internal/usecase/audit"
+	usecaseauth "github.com/redantworks/identityhub/internal/usecase/auth"
+	usecasesamlflow "github.com/redantworks/identityhub/internal/usecase/samlflow"
+	usecaseuser "github.com/redantworks/identityhub/internal/usecase/user"
 )
 
 type samlFixture struct {

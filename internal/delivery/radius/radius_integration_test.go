@@ -23,11 +23,11 @@ import (
 
 	"github.com/google/uuid"
 
-	adaptercrypto "github.com/identityhub/identityhub/internal/adapter/crypto"
-	"github.com/identityhub/identityhub/internal/adapter/postgres"
-	"github.com/identityhub/identityhub/internal/domain"
-	usecaseaudit "github.com/identityhub/identityhub/internal/usecase/audit"
-	usecaseauth "github.com/identityhub/identityhub/internal/usecase/auth"
+	adaptercrypto "github.com/redantworks/identityhub/internal/adapter/crypto"
+	"github.com/redantworks/identityhub/internal/adapter/postgres"
+	"github.com/redantworks/identityhub/internal/domain"
+	usecaseaudit "github.com/redantworks/identityhub/internal/usecase/audit"
+	usecaseauth "github.com/redantworks/identityhub/internal/usecase/auth"
 )
 
 const nasSecret = "test-nas-secret-01"

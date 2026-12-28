@@ -21,8 +21,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/identityhub/identityhub/internal/domain"
-	"github.com/identityhub/identityhub/internal/usecase/audit"
+	"github.com/redantworks/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/usecase/audit"
 )
 
 // ErrDirectoryUnavailable signals that the upstream directory itself is

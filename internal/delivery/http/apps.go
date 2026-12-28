@@ -6,8 +6,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/identityhub/identityhub/internal/domain"
-	"github.com/identityhub/identityhub/internal/metrics"
+	"github.com/redantworks/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/metrics"
 )
 
 // ---------- dashboard (PRD §6.7) ----------

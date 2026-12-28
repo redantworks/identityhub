@@ -24,10 +24,10 @@ import (
 	"layeh.com/radius"
 	"layeh.com/radius/rfc2865"
 
-	adaptercrypto "github.com/identityhub/identityhub/internal/adapter/crypto"
-	"github.com/identityhub/identityhub/internal/domain"
-	"github.com/identityhub/identityhub/internal/metrics"
-	usecaseauth "github.com/identityhub/identityhub/internal/usecase/auth"
+	adaptercrypto "github.com/redantworks/identityhub/internal/adapter/crypto"
+	"github.com/redantworks/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/metrics"
+	usecaseauth "github.com/redantworks/identityhub/internal/usecase/auth"
 )
 
 // Config wires one RADIUS listener.

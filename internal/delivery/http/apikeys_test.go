@@ -15,12 +15,12 @@ import (
 	"github.com/alexedwards/scs/v2"
 	"github.com/google/uuid"
 
-	"github.com/identityhub/identityhub/internal/adapter/crypto"
-	"github.com/identityhub/identityhub/internal/domain"
-	usecaseapikey "github.com/identityhub/identityhub/internal/usecase/apikey"
-	usecaseaudit "github.com/identityhub/identityhub/internal/usecase/audit"
-	usecasemfa "github.com/identityhub/identityhub/internal/usecase/mfa"
-	usecaseuser "github.com/identityhub/identityhub/internal/usecase/user"
+	"github.com/redantworks/identityhub/internal/adapter/crypto"
+	"github.com/redantworks/identityhub/internal/domain"
+	usecaseapikey "github.com/redantworks/identityhub/internal/usecase/apikey"
+	usecaseaudit "github.com/redantworks/identityhub/internal/usecase/audit"
+	usecasemfa "github.com/redantworks/identityhub/internal/usecase/mfa"
+	usecaseuser "github.com/redantworks/identityhub/internal/usecase/user"
 )
 
 // ---------- fakes ----------

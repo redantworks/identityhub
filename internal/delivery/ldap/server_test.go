@@ -13,8 +13,8 @@ import (
 	goldap "github.com/go-ldap/ldap/v3"
 	"github.com/google/uuid"
 
-	"github.com/identityhub/identityhub/internal/domain"
-	usecaseauth "github.com/identityhub/identityhub/internal/usecase/auth"
+	"github.com/redantworks/identityhub/internal/domain"
+	usecaseauth "github.com/redantworks/identityhub/internal/usecase/auth"
 )
 
 func testLogger() *slog.Logger {

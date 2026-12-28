@@ -21,7 +21,7 @@ import (
 	"github.com/ory/fosite/token/jwt"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/identityhub/identityhub/internal/domain"
+	"github.com/redantworks/identityhub/internal/domain"
 )
 
 // Token lifespans (TECH_SPEC §6.2). Refresh rotation always applies:

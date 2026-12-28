@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/identityhub/identityhub/internal/metrics"
+	"github.com/redantworks/identityhub/internal/metrics"
 )
 
 type stubSessions struct{}

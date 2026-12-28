@@ -7,8 +7,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/identityhub/identityhub/internal/domain"
-	usecaseapp "github.com/identityhub/identityhub/internal/usecase/app"
+	"github.com/redantworks/identityhub/internal/domain"
+	usecaseapp "github.com/redantworks/identityhub/internal/usecase/app"
 )
 
 // ---------- admin: OIDC clients ----------
