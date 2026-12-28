@@ -105,12 +105,41 @@ type trackedConn struct {
 	net.Conn
 	mu    sync.Mutex
 	bound bool
+	// receiving is set while a message is arriving, when the read
+	// deadline must stay even if a bind completes meanwhile.
+	receiving bool
+}
+
+// awaitMessage sets the deadline for the next message to start: none
+// once bound, so pooled connections keep their bind while idle.
+func (c *trackedConn) awaitMessage(idle time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.receiving = false
+	var deadline time.Time
+	if !c.bound {
+		deadline = time.Now().Add(idle)
+	}
+	_ = c.SetReadDeadline(deadline)
+}
+
+// receiveMessage bounds the time a started message has to complete.
+func (c *trackedConn) receiveMessage(limit time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.receiving = true
+	_ = c.SetReadDeadline(time.Now().Add(limit))
 }
 
 func (c *trackedConn) markBound() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.bound = true
+	// Binds finish on their own goroutine, usually after the read
+	// loop has started waiting: lift the idle deadline it set.
+	if !c.receiving && c.Conn != nil {
+		_ = c.SetReadDeadline(time.Time{})
+	}
 }
 
 func (c *trackedConn) isBound() bool {

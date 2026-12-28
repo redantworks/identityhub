@@ -11,14 +11,19 @@ import (
 	goldap "github.com/go-ldap/ldap/v3"
 )
 
+// Read deadlines; variables so tests can shorten them. An unbound
+// connection may sit idle for ldapIdleTimeout; a message that has
+// started to arrive must complete within ldapMessageTimeout.
+var (
+	ldapIdleTimeout    = 5 * time.Minute
+	ldapMessageTimeout = 30 * time.Second
+)
+
 // Message size, nesting and write bounds. Requests are small (a bind
-// or a search fits in a few kilobytes). The read timeout is generous
-// on purpose: long-lived pool connections (e.g. Stalwart) sit idle
-// between operations.
+// or a search fits in a few kilobytes).
 const (
 	maxLDAPMessageBytes = 128 << 10
 	maxBERDepth         = 32
-	ldapReadTimeout     = 5 * time.Minute
 	ldapWriteTimeout    = 30 * time.Second
 )
 
@@ -124,11 +129,14 @@ func (s *Server) serveConn(raw net.Conn) {
 	defer func() { _ = cur.Close() }()
 
 	for {
-		// Bound both the wait for an unfinished message and its
-		// total size: a stalled or lying client only costs this
-		// connection, and only up to the budget.
+		// Bound an unfinished message in both time and size: a
+		// stalled or lying client only costs this connection.
 		limited.reset(cur)
-		_ = cur.SetReadDeadline(time.Now().Add(ldapReadTimeout))
+		tc.awaitMessage(ldapIdleTimeout)
+		if _, err := br.Peek(1); err != nil {
+			return
+		}
+		tc.receiveMessage(ldapMessageTimeout)
 		pkt, err := ber.ReadPacket(br)
 		if err != nil {
 			return
