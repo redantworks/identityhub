@@ -331,3 +331,9 @@ App: `http://localhost:18080` (HTTP), `ldap://localhost:1389`
 (`uid=<user>,ou=users,dc=identityhub`), RADIUS `localhost:11812`.
 Migrations run automatically on boot; data persists in `idp-pgdata`.
 Tear down with `docker compose down` (`-v` also drops the database).
+
+## License
+
+Distributed under the MIT License. See [LICENSE](LICENSE) for details.
+
+Copyright (c) 2026 RedAntWorks.
