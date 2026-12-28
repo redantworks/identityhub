@@ -7,8 +7,8 @@ import (
 
 	"github.com/pressly/goose/v3"
 
-	"github.com/redantworks/identityhub/migrations"
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
+	"github.com/redantworks/identityhub/migrations"
 )
 
 // MigrateUp applies all pending migrations. It opens a short-lived stdlib

@@ -9,19 +9,11 @@
 package ldap
 
 import (
-	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
 	"errors"
 	"io"
 	"log/slog"
-	"math/big"
 	"net"
 	"os"
 	"strconv"
@@ -256,58 +248,6 @@ func ldapCode(t *testing.T, err error) uint16 {
 		t.Fatalf("err = %v (%T), want *ldap.Error", err, err)
 	}
 	return lerr.ResultCode
-}
-
-// testTLSMaterial generates a self-signed loopback certificate (in
-// memory — no fixture keys on disk).
-func testTLSMaterial(t *testing.T) *tls.Config {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "identityhub-test"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:     []string{"localhost"},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, err := tls.X509KeyPair(pemCert(t, der), pemKey(t, key))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &tls.Config{Certificates: []tls.Certificate{cert}}
-}
-
-func pemCert(t *testing.T, der []byte) []byte {
-	t.Helper()
-	return pemEncode(t, "CERTIFICATE", der)
-}
-
-func pemKey(t *testing.T, key *ecdsa.PrivateKey) []byte {
-	t.Helper()
-	der, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pemEncode(t, "EC PRIVATE KEY", der)
-}
-
-func pemEncode(t *testing.T, blockType string, der []byte) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	if err := pem.Encode(&buf, &pem.Block{Type: blockType, Bytes: der}); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
 }
 
 func TestLDAPBindAndSearch(t *testing.T) {

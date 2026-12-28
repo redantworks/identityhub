@@ -2,9 +2,17 @@ package ldap
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"strings"
 	"testing"
@@ -16,6 +24,59 @@ import (
 	"github.com/redantworks/identityhub/internal/domain"
 	usecaseauth "github.com/redantworks/identityhub/internal/usecase/auth"
 )
+
+// testTLSMaterial generates a self-signed loopback certificate (in
+// memory — no fixture keys on disk). Shared by unit and integration
+// tests.
+func testTLSMaterial(t *testing.T) *tls.Config {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "identityhub-test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"localhost"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := tls.X509KeyPair(pemCert(t, der), pemKey(t, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &tls.Config{Certificates: []tls.Certificate{cert}}
+}
+
+func pemCert(t *testing.T, der []byte) []byte {
+	t.Helper()
+	return pemEncode(t, "CERTIFICATE", der)
+}
+
+func pemKey(t *testing.T, key *ecdsa.PrivateKey) []byte {
+	t.Helper()
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pemEncode(t, "EC PRIVATE KEY", der)
+}
+
+func pemEncode(t *testing.T, blockType string, der []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := pem.Encode(&buf, &pem.Block{Type: blockType, Bytes: der}); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
 
 func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -118,44 +179,60 @@ func (f *fakeConn) closedByHook(t *testing.T) bool {
 	return true
 }
 
-func TestAllowConnWhitelist(t *testing.T) {
-	hook := allowConn([]*net.IPNet{mustCIDR(t, "10.0.0.0/8"), mustCIDR(t, "192.168.1.50/32")}, testLogger())
-	// Rejection closes the connection (the hook itself returns nil to
-	// dodge the library's nil-channel panic on the error path).
-	allowed := newFakeConn(t, "10.1.2.3:3890")
-	if err := hook(allowed); err != nil {
-		t.Errorf("whitelisted 10.1.2.3 hook = %v", err)
+// TestAllowedPredicate is the production-path whitelist test: Serve
+// enforces allowed() at accept time, before any LDAP bytes are
+// parsed, so the predicate is tested directly (not through a hook
+// the server no longer calls).
+func TestAllowedPredicate(t *testing.T) {
+	nets := []*net.IPNet{mustCIDR(t, "10.0.0.0/8"), mustCIDR(t, "192.168.1.50/32")}
+	if !allowed(nets, newFakeConn(t, "10.1.2.3:3890")) {
+		t.Error("whitelisted 10.1.2.3 rejected, want allowed")
 	}
-	if allowed.closedByHook(t) {
-		t.Error("whitelisted 10.1.2.3 connection closed, want open")
+	if !allowed(nets, newFakeConn(t, "192.168.1.50:9999")) {
+		t.Error("whitelisted bare-IP 192.168.1.50 rejected, want allowed")
 	}
-	bare := newFakeConn(t, "192.168.1.50:9999")
-	if err := hook(bare); err != nil {
-		t.Errorf("whitelisted bare IP hook = %v", err)
+	if allowed(nets, newFakeConn(t, "11.0.0.1:3890")) {
+		t.Error("outside 11.0.0.1 allowed, want rejected")
 	}
-	if bare.closedByHook(t) {
-		t.Error("whitelisted bare-IP connection closed, want open")
-	}
-	outside := newFakeConn(t, "11.0.0.1:3890")
-	if err := hook(outside); err != nil {
-		t.Errorf("outside hook = %v, want nil (close signals rejection)", err)
-	}
-	if !outside.closedByHook(t) {
-		t.Error("outside 11.0.0.1 connection left open, want closed")
-	}
-	if err := hook(nil); err == nil {
-		t.Error("nil conn hook = nil, want error")
+	if allowed(nets, nil) {
+		t.Error("nil conn allowed, want rejected")
 	}
 }
 
-func TestAllowConnEmptyMeansUnrestricted(t *testing.T) {
-	hook := allowConn(nil, testLogger())
-	open := newFakeConn(t, "203.0.113.7:3890")
-	if err := hook(open); err != nil {
-		t.Errorf("empty whitelist hook = %v", err)
+// TestWhitelistRejectsAtAccept is the production-path proof: a real
+// listener with a non-loopback whitelist drops the connection before
+// any LDAP exchange, with no usecase behind it.
+func TestWhitelistRejectsAtAccept(t *testing.T) {
+	s, err := New(Config{
+		Mode: ModePlain, Addr: "127.0.0.1:0",
+		AllowedCIDRs: []*net.IPNet{mustCIDR(t, "10.0.0.0/8")},
+	}, testDeps())
+	if err != nil {
+		t.Fatalf("New = %v", err)
 	}
-	if open.closedByHook(t) {
-		t.Error("empty-whitelist connection closed, want open")
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- s.Serve() }()
+	t.Cleanup(s.Stop)
+	select {
+	case <-s.Ready():
+	case <-time.After(5 * time.Second):
+		t.Fatal("server never became ready")
+	}
+	c, err := net.DialTimeout("tcp", s.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial = %v", err)
+	}
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var one [1]byte
+	if _, err := c.Read(one[:]); err == nil {
+		t.Error("rejected connection stayed open, want EOF")
+	}
+}
+
+func TestAllowedEmptyMeansUnrestricted(t *testing.T) {
+	if !allowed(nil, newFakeConn(t, "203.0.113.7:3890")) {
+		t.Error("empty-whitelist connection rejected, want allowed")
 	}
 }
 
